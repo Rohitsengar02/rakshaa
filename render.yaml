@@ -1,18 +1,20 @@
-# Render Blueprint: the Rakshaa WhatsApp gateway (OpenWA, https://github.com/rmyndharis/OpenWA).
-# The website (Vercel) calls this service with OPENWA_API_KEY; the key is set at approval, not stored here.
+# Render Blueprint: the Rakshaa WhatsApp gateway (OpenWA, https://github.com/rmyndharis/OpenWA)
+# on Render's free plan. The website (Vercel) calls it with OPENWA_API_KEY.
+#
+# Free-plan limits: no persistent disk, so the linked WhatsApp login is lost whenever Render restarts
+# the service (re-link it from the admin panel). start.sh pings the service every 10 minutes so it
+# doesn't fall asleep. For a login that survives restarts, move to the Starter plan and add a disk
+# mounted at /app/data.
 services:
   - type: web
     name: rakshaa-whatsapp
-    runtime: image
-    image:
-      url: ghcr.io/rmyndharis/openwa:0.40.0
-    plan: starter
+    runtime: docker
+    rootDir: rakshaa_web/openwa-gateway
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
     region: singapore
     healthCheckPath: /api/health
-    disk:
-      name: openwa-data
-      mountPath: /app/data # keeps the linked WhatsApp login across restarts
-      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
@@ -20,8 +22,7 @@ services:
         value: "2785"
       - key: API_MASTER_KEY
         sync: false # admin API key, entered when the Blueprint is approved
-      # Baileys uses ~80 MB RAM and fits the Starter plan. whatsapp-web.js (lower ban risk)
-      # needs a Chromium browser and at least the Standard plan.
+      # Baileys uses ~80 MB RAM and fits the free plan's 512 MB.
       - key: ENGINE_TYPE
         value: baileys
       - key: AUTO_START_SESSIONS
