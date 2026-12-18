@@ -25,16 +25,32 @@ class RakshaaApiException implements Exception {
 class RakshaaApi {
   static const String baseUrl = String.fromEnvironment(
     'RAKSHAA_API_URL',
-    defaultValue: 'https://rakshaa.app',
+    defaultValue: 'https://rakshaa-pied.vercel.app',
   );
+
+  static Future<Map<String, dynamic>> get(
+    String path, {
+    bool authenticated = true,
+    Duration timeout = const Duration(seconds: 30),
+  }) =>
+      _send('GET', path, null, authenticated: authenticated, timeout: timeout);
 
   static Future<Map<String, dynamic>> post(
     String path,
     Map<String, dynamic> body, {
     bool authenticated = false,
     Duration timeout = const Duration(seconds: 30),
+  }) =>
+      _send('POST', path, body, authenticated: authenticated, timeout: timeout);
+
+  static Future<Map<String, dynamic>> _send(
+    String method,
+    String path,
+    Map<String, dynamic>? body, {
+    required bool authenticated,
+    required Duration timeout,
   }) async {
-    final headers = <String, String>{'Content-Type': 'application/json'};
+    final headers = <String, String>{if (body != null) 'Content-Type': 'application/json'};
     if (authenticated) {
       final user = FirebaseAuth.instance.currentUser;
       if (user == null) {
@@ -46,9 +62,11 @@ class RakshaaApi {
 
     http.Response res;
     try {
-      res = await http
-          .post(Uri.parse('$baseUrl$path'), headers: headers, body: jsonEncode(body))
-          .timeout(timeout);
+      final uri = Uri.parse('$baseUrl$path');
+      final request = method == 'GET'
+          ? http.get(uri, headers: headers)
+          : http.post(uri, headers: headers, body: jsonEncode(body ?? const {}));
+      res = await request.timeout(timeout);
     } on TimeoutException {
       throw const RakshaaApiException(0, 'The server took too long to respond.', code: 'TIMEOUT');
     } catch (_) {

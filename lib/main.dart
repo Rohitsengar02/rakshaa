@@ -20,6 +20,8 @@ import 'package:firebase_core/firebase_core.dart';
 import 'features/profile/presentation/profile_page.dart';
 import 'features/profile/presentation/personal_details_page.dart';
 import 'core/services/app_location_service.dart';
+import 'core/constants/admin_config.dart';
+import 'features/admin/presentation/admin_home_page.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -68,7 +70,19 @@ CustomTransitionPage _buildPageTransition(Widget child) {
 
 final _router = GoRouter(
   initialLocation: FirebaseAuth.instance.currentUser != null ? '/home' : '/login',
+  // Admin accounts (AdminConfig) always land on the admin panel instead of the user app.
+  redirect: (context, state) {
+    final user = FirebaseAuth.instance.currentUser;
+    final onAdmin = state.matchedLocation.startsWith('/admin');
+    if (user != null && AdminConfig.isAdmin(user)) return onAdmin ? null : '/admin';
+    if (onAdmin) return user == null ? '/login' : '/home';
+    return null;
+  },
   routes: [
+    GoRoute(
+      path: '/admin',
+      builder: (context, state) => const AdminHomePage(),
+    ),
     GoRoute(
       path: '/login',
       pageBuilder: (context, state) => CustomTransitionPage(

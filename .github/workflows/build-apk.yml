@@ -1,0 +1,101 @@
+name: Build APK
+
+# Builds a test APK on every push to main (and on demand from the Actions tab),
+# then publishes it as a GitHub Release you can download on your phone.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "rakshaa_web/**"
+      - "**/*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+env:
+  # Backend the app talks to (Vercel test deployment). Change here when the domain changes.
+  RAKSHAA_API_URL: https://rakshaa-pied.vercel.app
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      # Fixed test signing key, so each new APK installs over the previous one.
+      # Debug key only: use a private release key (GitHub secret) before publishing to the Play Store.
+      - name: Use the shared test signing key
+        run: |
+          mkdir -p ~/.android
+          cp android/ci/rakshaa-test-debug.keystore ~/.android/debug.keystore
+
+      - name: Install packages
+        run: |
+          set -o pipefail
+          flutter --version 2>&1 | tee build.log
+          flutter pub get 2>&1 | tee -a build.log
+
+      - name: Build APK
+        run: |
+          set -o pipefail
+          flutter build apk --release \
+            --dart-define=RAKSHAA_API_URL=${RAKSHAA_API_URL} \
+            2>&1 | tee -a build.log
+
+      - name: Name the APK
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk "Rakshaa-build-${{ github.run_number }}.apk"
+          ls -la *.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rakshaa-build-${{ github.run_number }}
+          path: Rakshaa-build-${{ github.run_number }}.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Rakshaa test build ${{ github.run_number }}
+          prerelease: true
+          files: Rakshaa-build-${{ github.run_number }}.apk
+          body: |
+            Test build from commit ${{ github.sha }}.
+            Backend: ${{ env.RAKSHAA_API_URL }}
+            Download the APK below and install it on Android (allow "install unknown apps" if asked).
+
+      # Writes the result (and the end of the build log on failure) to the `ci-status` branch,
+      # so the build can be checked without opening the Actions page.
+      - name: Record build status
+        if: always()
+        run: |
+          STATUS="${{ job.status }}"
+          mkdir -p /tmp/status && cd /tmp/status
+          git init -q -b ci-status
+          {
+            echo "run: ${{ github.run_number }}"
+            echo "commit: ${{ github.sha }}"
+            echo "status: ${STATUS}"
+            echo "release: https://github.com/${{ github.repository }}/releases/tag/build-${{ github.run_number }}"
+            echo "time: $(date -u +%FT%TZ)"
+          } > status.txt
+          tail -n 150 "${GITHUB_WORKSPACE}/build.log" > build-log-tail.txt 2>/dev/null || echo "no build log" > build-log-tail.txt
+          git add -A
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -q -m "Build ${{ github.run_number }}: ${STATUS}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-status
