@@ -16,6 +16,8 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { collection, limit, onSnapshot, orderBy, query, type Timestamp } from "firebase/firestore";
+import { db } from "@/lib/firebase";
 import { adminApi, AdminApiError } from "@/lib/admin-api";
 
 type SessionStatus = "created" | "initializing" | "qr_ready" | "authenticating" | "ready" | "disconnected" | "action_required" | "failed";
@@ -37,7 +39,6 @@ interface ConfigStatus {
   openwaApiKey: { present: boolean; last4: string | null };
   sessionName: string;
   firebaseAdmin: { present: boolean };
-  database?: { present: boolean };
 }
 
 interface StatusResponse {
@@ -57,7 +58,7 @@ interface LogRow {
   emergencyId?: string;
   preview: string;
   error?: string;
-  createdAt?: string | null;
+  createdAt?: Timestamp;
 }
 
 const POLLING_STATUSES: SessionStatus[] = ["created", "initializing", "qr_ready", "authenticating"];
@@ -107,25 +108,18 @@ export default function WhatsAppCenterPage() {
     };
   }, [sessionStatus, status, refresh]);
 
-  // Message log from the server (Neon), refreshed every 10 seconds.
-  const loadLogs = useCallback(async () => {
-    try {
-      const data = await adminApi<{ messages: LogRow[]; dataAvailable: boolean; reason?: string }>("/api/admin/overview");
-      setLogs(data.messages ?? []);
-      setLogsError(data.dataAvailable ? null : data.reason ?? "History is not available yet.");
-    } catch (e) {
-      setLogsError(e instanceof Error ? e.message : "Could not load messages");
-    }
-  }, []);
-
+  // Live message log.
   useEffect(() => {
-    const first = setTimeout(loadLogs, 0);
-    const timer = setInterval(loadLogs, 10000);
-    return () => {
-      clearTimeout(first);
-      clearInterval(timer);
-    };
-  }, [loadLogs]);
+    const q = query(collection(db, "whatsapp_messages"), orderBy("createdAt", "desc"), limit(100));
+    return onSnapshot(
+      q,
+      (snap) => {
+        setLogs(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<LogRow, "id">) })));
+        setLogsError(null);
+      },
+      (err) => setLogsError(err.message),
+    );
+  }, []);
 
   const connect = async () => {
     setBusy("connect");
@@ -294,7 +288,7 @@ export default function WhatsAppCenterPage() {
               label="OPENWA_API_KEY"
               detail={status?.config.openwaApiKey.last4 ? `••••${status.config.openwaApiKey.last4}` : "missing"}
             />
-            <CheckRow ok={(status?.config.database ?? status?.config.firebaseAdmin)?.present} label="DATABASE_URL" detail={(status?.config.database ?? status?.config.firebaseAdmin)?.present ? "Neon connected" : "missing"} />
+            <CheckRow ok={status?.config.firebaseAdmin.present} label="Firebase Admin" detail={status?.config.firebaseAdmin.present ? "service account set" : "missing"} />
             <CheckRow ok={status?.gateway?.reachable} label="Gateway reachable" detail={status?.gateway ? (status.gateway.reachable ? "online" : "offline") : "—"} />
             <CheckRow ok={session?.status === "ready"} label="WhatsApp linked" detail={session?.status ?? "no session"} />
           </ul>
@@ -316,7 +310,7 @@ export default function WhatsAppCenterPage() {
       <div className="bg-white border border-rakshaa-border rounded-xl shadow-sm flex-1 flex flex-col overflow-hidden">
         <div className="px-4 py-3 border-b border-rakshaa-border flex items-center justify-between">
           <h3 className="font-bold text-rakshaa-navy text-sm">Recent messages</h3>
-          <span className="text-xs text-rakshaa-muted">Last {logs.length} · refreshes every 10s</span>
+          <span className="text-xs text-rakshaa-muted">Last {logs.length} · live</span>
         </div>
         {logsError && <div className="p-4"><Banner tone="danger" text={`Could not load messages: ${logsError}`} /></div>}
         <div className="overflow-x-auto">
@@ -517,7 +511,7 @@ function Detail({ label, children }: { label: string; children: React.ReactNode 
   );
 }
 
-function formatTime(ts?: string | null) {
+function formatTime(ts?: Timestamp) {
   if (!ts) return "just now";
-  return new Date(ts).toLocaleString();
+  return ts.toDate().toLocaleString();
 }

@@ -9,8 +9,8 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.2.2",
     "firebase": "^13.0.0",
+    "firebase-admin": "^13.10.0",
     "framer-motion": "^14.0.0",
     "jose": "^6.3.1",
     "lucide-react": "^1.53.0",

@@ -1,4 +1,5 @@
-import { dbConfigured, sql } from "./db";
+import { FieldValue } from "firebase-admin/firestore";
+import { adminDb, firebaseAdminConfigured } from "./firebase-admin";
 
 export type MessageKind = "sos" | "otp" | "test";
 
@@ -15,19 +16,13 @@ export interface MessageLogEntry {
   error?: string;
 }
 
-/** Writes to `whatsapp_messages`, which the admin panels list. Never throws. */
-export async function logMessage(e: MessageLogEntry): Promise<void> {
-  if (!dbConfigured()) return;
+/** Writes to `whatsapp_messages`, which the admin WhatsApp Center lists. Never throws. */
+export async function logMessage(entry: MessageLogEntry): Promise<void> {
+  if (!firebaseAdminConfigured()) return; // logging needs Firestore access; skip until it's set up
   try {
-    await sql()`
-      INSERT INTO whatsapp_messages
-        (kind, status, recipient_phone, recipient_name, user_id, user_name, emergency_id, preview, message_id, error)
-      VALUES
-        (${e.kind}, ${e.status}, ${e.recipientPhone}, ${e.recipientName ?? null}, ${e.userId ?? null},
-         ${e.userName ?? null}, ${e.emergencyId ?? null}, ${e.preview.slice(0, 500)}, ${e.messageId ?? null},
-         ${e.error?.slice(0, 500) ?? null})
-    `;
-  } catch (err) {
-    console.error("[whatsapp] failed to write message log", err);
+    const clean = Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined));
+    await adminDb().collection("whatsapp_messages").add({ ...clean, createdAt: FieldValue.serverTimestamp() });
+  } catch (e) {
+    console.error("[whatsapp] failed to write message log", e);
   }
 }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { sql } from "@/lib/server/db";
+import { FieldValue, type Timestamp } from "firebase-admin/firestore";
+import { adminDb } from "@/lib/server/firebase-admin";
 import { HttpError, jsonError, readJson } from "@/lib/server/http";
 import { OTP_MAX_ATTEMPTS, otpMatches } from "@/lib/server/otp";
 import { normalizePhone } from "@/lib/server/phone";
@@ -12,31 +13,37 @@ export async function POST(req: Request) {
     const otp = String(body.otp ?? "").trim();
     if (!phone || !/^\d{6}$/.test(otp)) throw new HttpError(400, "Enter the 6-digit code");
 
-    // Count this attempt atomically; only live codes with attempts left are returned.
-    const rows = (await sql()`
-      UPDATE otps SET attempts = attempts + 1
-      WHERE phone = ${phone} AND expires_at > now() AND attempts < ${OTP_MAX_ATTEMPTS}
-      RETURNING hash
-    `) as { hash: string }[];
-
-    if (rows.length === 0) {
-      const existing = (await sql()`SELECT attempts, expires_at > now() AS live FROM otps WHERE phone = ${phone}`) as {
-        attempts: number;
-        live: boolean;
-      }[];
-      await sql()`DELETE FROM otps WHERE phone = ${phone}`;
-      if (existing[0]?.live && existing[0].attempts >= OTP_MAX_ATTEMPTS) {
-        throw new HttpError(429, "Too many wrong attempts. Request a new code.", "OTP_LOCKED");
+    const ref = adminDb().collection("otps").doc(phone);
+    const result = await adminDb().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return "missing" as const;
+      const data = snap.data() as { hash?: string; attempts?: number; expiresAt?: Timestamp };
+      if (!data.hash || (data.expiresAt?.toMillis() ?? 0) < Date.now()) {
+        tx.delete(ref);
+        return "expired" as const;
       }
-      throw new HttpError(400, "This code has expired. Request a new one.", "OTP_EXPIRED");
-    }
+      if ((data.attempts ?? 0) >= OTP_MAX_ATTEMPTS) {
+        tx.delete(ref);
+        return "locked" as const;
+      }
+      if (otpMatches(phone, otp, data.hash)) {
+        tx.delete(ref);
+        return "ok" as const;
+      }
+      tx.update(ref, { attempts: FieldValue.increment(1) });
+      return "wrong" as const;
+    });
 
-    if (!otpMatches(phone, otp, rows[0].hash)) {
-      throw new HttpError(400, "Incorrect code. Please check your WhatsApp.", "OTP_INVALID");
+    switch (result) {
+      case "ok":
+        return NextResponse.json({ verified: true });
+      case "wrong":
+        throw new HttpError(400, "Incorrect code. Please check your WhatsApp.", "OTP_INVALID");
+      case "locked":
+        throw new HttpError(429, "Too many wrong attempts. Request a new code.", "OTP_LOCKED");
+      default:
+        throw new HttpError(400, "This code has expired. Request a new one.", "OTP_EXPIRED");
     }
-
-    await sql()`DELETE FROM otps WHERE phone = ${phone}`;
-    return NextResponse.json({ verified: true });
   } catch (e) {
     return jsonError(e);
   }

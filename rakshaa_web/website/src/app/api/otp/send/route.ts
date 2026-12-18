@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
-import { sql } from "@/lib/server/db";
+import { Timestamp } from "firebase-admin/firestore";
+import { adminDb } from "@/lib/server/firebase-admin";
 import { clientIp, HttpError, jsonError, readJson } from "@/lib/server/http";
 import { logMessage } from "@/lib/server/message-log";
 import { requireReadySession, sendText } from "@/lib/server/openwa";
@@ -34,12 +35,10 @@ export async function POST(req: Request) {
       throw e;
     }
 
-    const expiresAt = new Date(Date.now() + OTP_TTL_MS).toISOString();
-    await sql()`
-      INSERT INTO otps (phone, hash, attempts, expires_at, created_at)
-      VALUES (${phone}, ${hashOtp(phone, otp)}, 0, ${expiresAt}, now())
-      ON CONFLICT (phone) DO UPDATE SET hash = EXCLUDED.hash, attempts = 0, expires_at = EXCLUDED.expires_at, created_at = now()
-    `;
+    await adminDb()
+      .collection("otps")
+      .doc(phone)
+      .set({ hash: hashOtp(phone, otp), attempts: 0, createdAt: Timestamp.now(), expiresAt: Timestamp.fromMillis(Date.now() + OTP_TTL_MS) });
     await logMessage({ kind: "otp", status: "sent", recipientPhone: phone, preview: "Signup verification code" });
 
     return NextResponse.json({ ok: true, expiresInSeconds: OTP_TTL_MS / 1000 });
