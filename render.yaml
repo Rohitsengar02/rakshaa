@@ -1,0 +1,30 @@
+# Render Blueprint: the Rakshaa WhatsApp gateway (OpenWA, https://github.com/rmyndharis/OpenWA).
+# The website (Vercel) calls this service with OPENWA_API_KEY; the key is set at approval, not stored here.
+services:
+  - type: web
+    name: rakshaa-whatsapp
+    runtime: image
+    image:
+      url: ghcr.io/rmyndharis/openwa:0.40.0
+    plan: starter
+    region: singapore
+    healthCheckPath: /api/health
+    disk:
+      name: openwa-data
+      mountPath: /app/data # keeps the linked WhatsApp login across restarts
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "2785"
+      - key: API_MASTER_KEY
+        sync: false # admin API key, entered when the Blueprint is approved
+      # Baileys uses ~80 MB RAM and fits the Starter plan. whatsapp-web.js (lower ban risk)
+      # needs a Chromium browser and at least the Standard plan.
+      - key: ENGINE_TYPE
+        value: baileys
+      - key: AUTO_START_SESSIONS
+        value: "true"
+      - key: SIMULATE_TYPING
+        value: "false"
