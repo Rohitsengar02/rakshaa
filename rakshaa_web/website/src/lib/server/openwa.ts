@@ -180,3 +180,21 @@ export async function requireReadySession(): Promise<WaSession> {
   }
   return session;
 }
+
+export interface StoredMessage {
+  id: string;
+  chatId: string;
+  body: string | null;
+  status: string | null;
+  direction: string;
+  timestamp: number | null;
+  createdAt: string | null;
+}
+
+/** Messages the gateway stored for this session, newest first (GET /sessions/:id/messages). */
+export async function listOutgoingMessages(sessionId: string, limit = 50): Promise<StoredMessage[]> {
+  const data = await call<{ messages: StoredMessage[] }>(
+    `/sessions/${sessionId}/messages?direction=outgoing&inlineMedia=false&limit=${Math.min(100, limit)}`,
+  );
+  return data.messages ?? [];
+}

@@ -1,76 +1,102 @@
 import { NextResponse } from "next/server";
-import type { Timestamp } from "firebase-admin/firestore";
 import { requireAdmin } from "@/lib/server/auth";
-import { adminDb, firebaseAdminConfigured } from "@/lib/server/firebase-admin";
 import { jsonError } from "@/lib/server/http";
+import { findMainSession, listOutgoingMessages, type StoredMessage } from "@/lib/server/openwa";
 
-function iso(v: unknown): string | null {
-  const ts = v as Timestamp | undefined;
-  return ts && typeof ts.toDate === "function" ? ts.toDate().toISOString() : null;
+// GET /api/admin/overview — recent WhatsApp messages and SOS alerts for the admin panels.
+// History comes from the WhatsApp gateway, which stores every message it sends.
+function kindOf(body: string): "sos" | "otp" | "test" {
+  if (body.includes("EMERGENCY SOS ALERT")) return "sos";
+  if (body.includes("verification code")) return "otp";
+  return "test";
 }
 
-// GET /api/admin/overview — recent WhatsApp messages and SOS alerts for the in-app admin panel.
+function phoneOf(chatId: string): string {
+  return chatId.split("@")[0] ?? chatId;
+}
+
 export async function GET(req: Request) {
   try {
     const admin = await requireAdmin(req);
-    if (!firebaseAdminConfigured()) {
+    let session = null;
+    try {
+      session = await findMainSession();
+    } catch {
+      session = null;
+    }
+    if (!session) {
       return NextResponse.json({
         admin: { email: admin.email ?? null },
         dataAvailable: false,
-        reason: "Add FIREBASE_SERVICE_ACCOUNT_JSON on the server to show message history and SOS alerts.",
+        reason: "Connect WhatsApp to see message history and SOS alerts.",
         messages: [],
         emergencies: [],
         stats: null,
       });
     }
 
-    const db = adminDb();
-    const [messagesSnap, emergenciesSnap, usersCount] = await Promise.all([
-      db.collection("whatsapp_messages").orderBy("createdAt", "desc").limit(50).get(),
-      db.collection("emergencies").orderBy("startedAt", "desc").limit(30).get(),
-      db.collection("users").count().get(),
-    ]);
-
-    const messages = messagesSnap.docs.map((d) => {
-      const m = d.data();
+    const rows: StoredMessage[] = await listOutgoingMessages(session.id, 100);
+    const messages = rows.map((m) => {
+      const body = m.body ?? "";
+      const kind = kindOf(body);
+      const contact = body.match(/^Hi \*(.+?)\*,/m)?.[1] ?? null;
+      const user = body.match(/\n\*(.+?)\*(?: \((.*?)\))? has triggered/);
       return {
-        id: d.id,
-        kind: m.kind ?? null,
-        status: m.status ?? null,
-        recipientPhone: m.recipientPhone ?? null,
-        recipientName: m.recipientName ?? null,
-        userName: m.userName ?? null,
-        preview: m.preview ?? "",
-        error: m.error ?? null,
-        createdAt: iso(m.createdAt),
+        id: m.id,
+        kind,
+        status: m.status === "failed" ? "failed" : "sent",
+        delivery: m.status ?? null,
+        recipientPhone: phoneOf(m.chatId),
+        recipientName: kind === "sos" ? contact : null,
+        userName: kind === "sos" ? user?.[1] ?? null : kind === "otp" ? "Signup" : "Admin",
+        // Never show signup codes in the admin panel.
+        preview: kind === "otp" ? "Signup verification code" : body.slice(0, 300),
+        error: m.status === "failed" ? "WhatsApp reported this message as failed" : null,
+        createdAt: m.createdAt ?? (m.timestamp ? new Date(m.timestamp * 1000).toISOString() : null),
+        _user: user,
+        _body: body,
       };
     });
 
-    const emergencies = emergenciesSnap.docs.map((d) => {
-      const e = d.data();
-      return {
-        id: d.id,
-        userName: e.userName ?? null,
-        userPhone: e.userPhone ?? null,
-        status: e.status ?? null,
-        address: e.address ?? null,
-        latitude: typeof e.latitude === "number" ? e.latitude : null,
-        longitude: typeof e.longitude === "number" ? e.longitude : null,
-        startedAt: iso(e.startedAt),
-        whatsapp: e.whatsapp ? { status: e.whatsapp.status ?? null, sent: e.whatsapp.sent ?? 0, failed: e.whatsapp.failed ?? 0 } : null,
-      };
+    // One SOS row per alert message (each trusted contact gets one).
+    const emergencies = messages
+      .filter((m) => m.kind === "sos")
+      .slice(0, 30)
+      .map((m) => {
+        const coords = m._body.match(/query=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
+        const address = m._body.match(/\*Address\*:\n([^\n]+)/)?.[1] ?? null;
+        const ageMs = m.createdAt ? Date.now() - new Date(m.createdAt).getTime() : Infinity;
+        return {
+          id: m.id,
+          userName: m._user?.[1] ?? "User",
+          userPhone: m._user?.[2] ?? null,
+          status: ageMs < 2 * 3600 * 1000 ? "active" : "past",
+          address,
+          latitude: coords ? Number(coords[1]) : null,
+          longitude: coords ? Number(coords[2]) : null,
+          startedAt: m.createdAt,
+          whatsapp: { status: m.status, sent: m.status === "sent" ? 1 : 0, failed: m.status === "failed" ? 1 : 0 },
+          recipient: m.recipientName ?? m.recipientPhone,
+        };
+      });
+
+    const cleanMessages = messages.map(({ _user, _body, ...rest }) => {
+      void _user;
+      void _body;
+      return rest;
     });
+    const sosUsers = new Set(emergencies.map((e) => `${e.userName}|${e.userPhone ?? ""}`));
 
     return NextResponse.json({
       admin: { email: admin.email ?? null },
       dataAvailable: true,
-      messages,
+      messages: cleanMessages,
       emergencies,
       stats: {
-        users: usersCount.data().count,
+        users: sosUsers.size,
         activeEmergencies: emergencies.filter((e) => e.status === "active").length,
-        messagesSent: messages.filter((m) => m.status === "sent").length,
-        messagesFailed: messages.filter((m) => m.status === "failed").length,
+        messagesSent: cleanMessages.filter((m) => m.status === "sent").length,
+        messagesFailed: cleanMessages.filter((m) => m.status === "failed").length,
       },
     });
   } catch (e) {

@@ -419,7 +419,6 @@ class _AdminHomePageState extends State<AdminHomePage> {
 
   Widget _setupCard() {
     final c = _config;
-    final overviewOk = _overview?['dataAvailable'] == true;
     return _card(
       icon: Icons.verified_user_rounded,
       iconColor: AppColors.deepNavy,
@@ -431,8 +430,6 @@ class _AdminHomePageState extends State<AdminHomePage> {
               c?['openwaApiKey']?['last4'] != null ? '••••${c!['openwaApiKey']['last4']}' : 'missing'),
           _checkRow('Gateway online', _gateway?['reachable'] == true, _gateway == null ? '—' : (_gateway!['reachable'] == true ? 'online' : 'offline')),
           _checkRow('WhatsApp linked', _sessionStatus == 'ready', _sessionStatus ?? 'no session'),
-          _checkRow('Firebase service account', c?['firebaseAdmin']?['present'] == true || overviewOk,
-              c?['firebaseAdmin']?['present'] == true ? 'set' : 'missing (needed for SOS, signup codes, history)'),
           const SizedBox(height: 6),
           Text('Server: ${RakshaaApi.baseUrl}', style: const TextStyle(color: AppColors.textSecondary, fontSize: 11)),
         ],

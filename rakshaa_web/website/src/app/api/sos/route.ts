@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { requireUser } from "@/lib/server/auth";
-import { adminDb } from "@/lib/server/firebase-admin";
+import { readOwnProfile } from "@/lib/server/firestore-user";
 import { HttpError, jsonError, readJson } from "@/lib/server/http";
 import { logMessage } from "@/lib/server/message-log";
 import { OpenWAError, requireReadySession, sendText } from "@/lib/server/openwa";
@@ -11,7 +10,6 @@ import { rateLimit } from "@/lib/server/rate-limit";
 export const maxDuration = 60;
 
 const MAX_RECIPIENTS = 10;
-const SOS_PER_HOUR = 10;
 
 interface SosBody {
   emergencyId?: string;
@@ -90,61 +88,32 @@ export async function POST(req: Request) {
     const lng = coord(body.longitude, 180);
     const address = typeof body.address === "string" ? body.address.trim().slice(0, 300) : "";
 
-    const db = adminDb();
-    const emergencyRef = db.collection("emergencies").doc(emergencyId);
-    const emergencySnap = await emergencyRef.get();
-    if (emergencySnap.exists && emergencySnap.get("userId") !== user.uid) {
-      throw new HttpError(403, "This emergency belongs to another user");
-    }
+    await rateLimit(`sos_${user.uid}`, 30, 3600, "Too many SOS alerts in the last hour. Please call 112 directly.");
 
-    // Results from an earlier call for this emergency (a retry after a dropped connection,
-    // or after the admin reconnected WhatsApp).
-    const dispatchRef = db.collection("sos_dispatches").doc(`${user.uid}__${emergencyId}`);
-    const dispatchSnap = await dispatchRef.get();
-    const previous = (dispatchSnap.get("results") as RecipientResult[] | undefined) ?? [];
-    const alreadySent = new Set(previous.filter((r) => r.status === "sent").map((r) => r.phone));
-
-    const userSnap = await db.collection("users").doc(user.uid).get();
-    const profile = (userSnap.data() ?? {}) as Record<string, unknown>;
+    // The user's saved contacts live in Firebase; read them with the user's own login.
+    const profile = (await readOwnProfile(user)) ?? {};
     const recipients = collectRecipients(profile);
     if (recipients.length === 0) {
       throw new HttpError(400, "No trusted contacts with WhatsApp alerts are saved for this account", "NO_CONTACTS");
     }
 
-    const pending = recipients.filter((r) => !alreadySent.has(r.phone));
-    if (pending.length === 0) {
-      return NextResponse.json({ emergencyId, alreadyDispatched: true, sent: alreadySent.size, failed: 0, results: previous });
-    }
-
-    // Only fresh emergencies count toward the hourly cap; retries for the same one don't.
-    if (!dispatchSnap.exists) {
-      await rateLimit(`sos_${user.uid}`, SOS_PER_HOUR, 3600, "Too many SOS alerts in the last hour. Please call 112 directly.");
-    }
-
     const userName = String(profile.fullName ?? profile.name ?? user.name ?? "A Rakshaa user").slice(0, 60);
     const userPhone = String(profile.mobileNumber ?? profile.phone ?? "").slice(0, 20);
+    const session = await requireReadySession();
 
-    let session;
-    try {
-      session = await requireReadySession();
-    } catch (e) {
-      if (e instanceof OpenWAError && e.code === "WHATSAPP_NOT_CONNECTED") {
-        await emergencyRef.set(
-          { userId: user.uid, whatsapp: { status: "not_connected", updatedAt: FieldValue.serverTimestamp() } },
-          { merge: true },
-        );
-      }
-      throw e;
-    }
-
-    const fresh = await Promise.all(
-      pending.map(async (r): Promise<RecipientResult> => {
+    // Each contact gets one message per emergency: the gateway's Idempotency-Key replays the first
+    // result when the app retries, instead of sending again.
+    const results = await Promise.all(
+      recipients.map(async (r): Promise<RecipientResult> => {
         const text = buildMessage({ contactName: r.name, userName, userPhone, lat, lng, address });
         try {
           const res = await sendText(session.id, r.phone, text, `sos:${user.uid}:${emergencyId}:${r.phone}`);
-          await logMessage({ kind: "sos", status: "sent", recipientPhone: r.phone, recipientName: r.name, userId: user.uid, userName, emergencyId, preview: text.slice(0, 160), messageId: res.messageId });
           return { ...r, status: "sent", messageId: res.messageId };
         } catch (e) {
+          // A retry for the same emergency: this contact already got (or is getting) the alert.
+          if (e instanceof OpenWAError && (e.code === "IDEMPOTENCY_KEY_REUSED" || e.code === "IDEMPOTENCY_KEY_IN_PROGRESS")) {
+            return { ...r, status: "sent" };
+          }
           const error = e instanceof Error ? e.message : String(e);
           await logMessage({ kind: "sos", status: "failed", recipientPhone: r.phone, recipientName: r.name, userId: user.uid, userName, emergencyId, preview: text.slice(0, 160), error });
           return { ...r, status: "failed", error };
@@ -152,20 +121,8 @@ export async function POST(req: Request) {
       }),
     );
 
-    const freshPhones = new Set(fresh.map((r) => r.phone));
-    const results = [...previous.filter((r) => !freshPhones.has(r.phone)), ...fresh];
     const sent = results.filter((r) => r.status === "sent").length;
-    const failed = results.filter((r) => r.status === "failed").length;
-
-    await dispatchRef.set({ userId: user.uid, emergencyId, results, updatedAt: Timestamp.now() }, { merge: true });
-    await emergencyRef.set(
-      {
-        userId: user.uid,
-        whatsapp: { status: failed === 0 ? "sent" : sent > 0 ? "partial" : "failed", sent, failed, updatedAt: FieldValue.serverTimestamp() },
-      },
-      { merge: true },
-    );
-
+    const failed = results.length - sent;
     return NextResponse.json({ emergencyId, sent, failed, results }, { status: sent > 0 ? 200 : 502 });
   } catch (e) {
     return jsonError(e);

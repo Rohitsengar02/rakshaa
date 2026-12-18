@@ -1,18 +1,16 @@
 import { NextResponse } from "next/server";
 import { createHash } from "node:crypto";
-import { Timestamp } from "firebase-admin/firestore";
-import { adminDb } from "@/lib/server/firebase-admin";
 import { clientIp, HttpError, jsonError, readJson } from "@/lib/server/http";
 import { logMessage } from "@/lib/server/message-log";
 import { requireReadySession, sendText } from "@/lib/server/openwa";
-import { generateOtp, hashOtp, OTP_TTL_MS } from "@/lib/server/otp";
+import { generateOtp, makeChallenge, OTP_TTL_MS } from "@/lib/server/otp";
 import { normalizePhone } from "@/lib/server/phone";
 import { rateLimit } from "@/lib/server/rate-limit";
 
 export const maxDuration = 30;
 
-// POST /api/otp/send { phone } — sends a 6-digit signup code from the admin WhatsApp.
-// The code is generated and checked on the server; only its keyed hash is stored.
+// POST /api/otp/send { phone } — sends a 6-digit signup code from the admin WhatsApp and returns a
+// signed challenge the app sends back to /api/otp/verify. Nothing is stored on the server.
 export async function POST(req: Request) {
   try {
     const body = await readJson<{ phone?: string }>(req);
@@ -35,13 +33,7 @@ export async function POST(req: Request) {
       throw e;
     }
 
-    await adminDb()
-      .collection("otps")
-      .doc(phone)
-      .set({ hash: hashOtp(phone, otp), attempts: 0, createdAt: Timestamp.now(), expiresAt: Timestamp.fromMillis(Date.now() + OTP_TTL_MS) });
-    await logMessage({ kind: "otp", status: "sent", recipientPhone: phone, preview: "Signup verification code" });
-
-    return NextResponse.json({ ok: true, expiresInSeconds: OTP_TTL_MS / 1000 });
+    return NextResponse.json({ ok: true, verificationRequired: true, challenge: makeChallenge(phone, otp), expiresInSeconds: OTP_TTL_MS / 1000 });
   } catch (e) {
     return jsonError(e);
   }

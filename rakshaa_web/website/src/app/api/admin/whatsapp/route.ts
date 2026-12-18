@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/server/auth";
-import { firebaseAdminConfigured } from "@/lib/server/firebase-admin";
 import { jsonError } from "@/lib/server/http";
 import { findMainSession, gatewayHealthy, openwaConfig } from "@/lib/server/openwa";
 
@@ -16,7 +15,9 @@ function configStatus() {
     openwaUrl: { present: Boolean(url), host },
     openwaApiKey: { present: Boolean(apiKey), last4: apiKey ? apiKey.slice(-4) : null },
     sessionName,
-    firebaseAdmin: { present: firebaseAdminConfigured() },
+    // No Firebase service account is needed any more (logins are checked with Google's public keys,
+    // contacts are read with the user's own login). Kept true for app builds that still show the row.
+    firebaseAdmin: { present: true },
   };
 }
 

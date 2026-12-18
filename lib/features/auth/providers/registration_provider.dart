@@ -90,6 +90,9 @@ class RegistrationData {
 }
 
 class RegistrationNotifier extends Notifier<RegistrationData> {
+  // Signed challenge from /api/otp/send; sent back with the code to /api/otp/verify.
+  String _otpChallenge = '';
+
   @override
   RegistrationData build() {
     return RegistrationData();
@@ -146,12 +149,17 @@ class RegistrationNotifier extends Notifier<RegistrationData> {
     if (state.mobileNumber.trim().isEmpty) {
       throw const RakshaaApiException(400, 'Enter your mobile number first.');
     }
-    await RakshaaApi.post('/api/otp/send', {'phone': state.mobileNumber.trim()});
+    final res = await RakshaaApi.post('/api/otp/send', {'phone': state.mobileNumber.trim()});
+    _otpChallenge = res['challenge']?.toString() ?? '';
   }
 
   /// Returns normally when [otp] is correct; throws [RakshaaApiException] otherwise.
   Future<void> verifyWhatsAppOtp(String otp) async {
-    await RakshaaApi.post('/api/otp/verify', {'phone': state.mobileNumber.trim(), 'otp': otp.trim()});
+    await RakshaaApi.post('/api/otp/verify', {
+      'phone': state.mobileNumber.trim(),
+      'otp': otp.trim(),
+      'challenge': _otpChallenge,
+    });
   }
 }
 

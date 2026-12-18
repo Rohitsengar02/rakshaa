@@ -1,6 +1,3 @@
-import { FieldValue } from "firebase-admin/firestore";
-import { adminDb, firebaseAdminConfigured } from "./firebase-admin";
-
 export type MessageKind = "sos" | "otp" | "test";
 
 export interface MessageLogEntry {
@@ -16,13 +13,12 @@ export interface MessageLogEntry {
   error?: string;
 }
 
-/** Writes to `whatsapp_messages`, which the admin WhatsApp Center lists. Never throws. */
-export async function logMessage(entry: MessageLogEntry): Promise<void> {
-  if (!firebaseAdminConfigured()) return; // logging needs Firestore access; skip until it's set up
-  try {
-    const clean = Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined));
-    await adminDb().collection("whatsapp_messages").add({ ...clean, createdAt: FieldValue.serverTimestamp() });
-  } catch (e) {
-    console.error("[whatsapp] failed to write message log", e);
+/**
+ * Sent messages are stored by the WhatsApp gateway itself (the admin panels read them from there),
+ * so only failures are written to the server log.
+ */
+export async function logMessage(e: MessageLogEntry): Promise<void> {
+  if (e.status === "failed") {
+    console.warn(`[whatsapp] ${e.kind} to ${e.recipientPhone} failed: ${e.error ?? "unknown error"}`);
   }
 }
