@@ -1,0 +1,5 @@
+# Copy next to OpenWA's own docker-compose.yml (see README.md in this folder).
+# Runs the published OpenWA image instead of building it from source.
+services:
+  openwa-api:
+    image: ghcr.io/rmyndharis/openwa:0.40.0

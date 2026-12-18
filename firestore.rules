@@ -1,0 +1,40 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Super-admin UID, or anyone listed in the `admins` collection (matches the admin login check).
+    function isAdmin() {
+      return signedIn() && (
+        request.auth.uid == '5mKPPive8qTS7ZdqOLQBjk596N03' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Admin Panel: full access to everything for admins
+    match /{document=**} {
+      allow read, write: if isAdmin();
+    }
+
+    // Android App: users can only read and write their own profile and contacts
+    match /users/{userId} {
+      allow read, write: if signedIn() && request.auth.uid == userId;
+    }
+
+    // Android App: users can only see and change their own emergencies
+    match /emergencies/{docId} {
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow read, delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == request.auth.uid;
+    }
+
+    // otps, whatsapp_messages, sos_dispatches and rate_limits are written only by the
+    // website backend (Firebase Admin SDK, which bypasses these rules). Apps have no access.
+  }
+}
