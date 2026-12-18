@@ -20,8 +20,9 @@ function bearerToken(req: Request): string {
 /** Verifies the caller's Firebase ID token (a signed-in app user). */
 export async function requireUser(req: Request): Promise<DecodedIdToken> {
   const token = bearerToken(req);
+  const auth = adminAuth(); // throws a clear 503 when the server isn't configured
   try {
-    return await adminAuth().verifyIdToken(token);
+    return await auth.verifyIdToken(token);
   } catch {
     throw new HttpError(401, "Invalid or expired session. Please sign in again.");
   }

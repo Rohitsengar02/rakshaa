@@ -2,6 +2,7 @@
 import { cert, getApps, initializeApp, type App } from "firebase-admin/app";
 import { getAuth, type Auth } from "firebase-admin/auth";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
+import { HttpError } from "./http";
 
 /**
  * Credentials come from env vars only (never committed):
@@ -34,8 +35,10 @@ function loadCredential() {
     return cert({ projectId, clientEmail, privateKey });
   }
 
-  throw new Error(
-    "Firebase Admin is not configured. Set FIREBASE_SERVICE_ACCOUNT_JSON (or FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY).",
+  throw new HttpError(
+    503,
+    "Server setup incomplete: Firebase Admin credentials are missing (FIREBASE_SERVICE_ACCOUNT_JSON).",
+    "FIREBASE_ADMIN_NOT_CONFIGURED",
   );
 }
 
