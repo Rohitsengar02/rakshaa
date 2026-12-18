@@ -1,5 +1,4 @@
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
-import { adminDb, firebaseAdminConfigured } from "./firebase-admin";
 import { HttpError } from "./http";
 
 // Firebase ID tokens are signed by Google; verifying them needs only the public keys,
@@ -16,9 +15,11 @@ export interface AuthUser {
   uid: string;
   email?: string;
   name?: string;
+  /** The caller's own Firebase ID token, used to read their data from Firestore on their behalf. */
+  token: string;
 }
 
-function firebaseProjectId(): string {
+export function firebaseProjectId(): string {
   return (process.env.FIREBASE_PROJECT_ID || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "rakshha-16").trim();
 }
 
@@ -49,20 +50,16 @@ export async function requireUser(req: Request): Promise<AuthUser> {
     throw new HttpError(401, "Invalid or expired session. Please sign in again.");
   }
   if (!payload.sub) throw new HttpError(401, "Invalid session token");
-  return { uid: payload.sub, email: payload.email?.toLowerCase(), name: payload.name };
+  return { uid: payload.sub, email: payload.email?.toLowerCase(), name: payload.name, token };
 }
 
 /**
- * Verifies the caller is a Rakshaa admin: an allowed UID (ADMIN_UIDS), an allowed email
- * (ADMIN_EMAILS, default rohitsengar02@gmail.com), or a doc in the Firestore `admins` collection.
+ * Verifies the caller is a Rakshaa admin: an allowed UID (ADMIN_UIDS) or an allowed email
+ * (ADMIN_EMAILS, default rohitsengar02@gmail.com).
  */
 export async function requireAdmin(req: Request): Promise<AuthUser> {
   const user = await requireUser(req);
   if (listEnv("ADMIN_UIDS", DEFAULT_ADMIN_UIDS).includes(user.uid.toLowerCase())) return user;
   if (user.email && listEnv("ADMIN_EMAILS", DEFAULT_ADMIN_EMAILS).includes(user.email)) return user;
-  if (firebaseAdminConfigured()) {
-    const doc = await adminDb().collection("admins").doc(user.uid).get();
-    if (doc.exists) return user;
-  }
   throw new HttpError(403, "Admin access required");
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireAdmin } from "@/lib/server/auth";
-import { firebaseAdminConfigured } from "@/lib/server/firebase-admin";
+import { dbConfigured } from "@/lib/server/db";
 import { jsonError } from "@/lib/server/http";
 import { findMainSession, gatewayHealthy, openwaConfig } from "@/lib/server/openwa";
 
@@ -16,7 +16,9 @@ function configStatus() {
     openwaUrl: { present: Boolean(url), host },
     openwaApiKey: { present: Boolean(apiKey), last4: apiKey ? apiKey.slice(-4) : null },
     sessionName,
-    firebaseAdmin: { present: firebaseAdminConfigured() },
+    database: { present: dbConfigured() },
+    // Kept for app builds that still show a "Firebase service account" row: server storage is now Neon.
+    firebaseAdmin: { present: dbConfigured() },
   };
 }
 

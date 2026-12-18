@@ -1,28 +1,20 @@
-import { Timestamp } from "firebase-admin/firestore";
-import { adminDb } from "./firebase-admin";
+import { sql } from "./db";
 import { HttpError } from "./http";
 
 /**
- * Fixed-window counter stored in Firestore (`rate_limits/{key}`), safe across serverless instances.
- * Throws 429 when `limit` hits are exceeded within `windowSeconds`.
+ * Fixed-window counter in Postgres (`rate_limits`), safe across serverless instances.
+ * Throws 429 once more than `limit` hits land within `windowSeconds`.
  */
 export async function rateLimit(key: string, limit: number, windowSeconds: number, message: string): Promise<void> {
-  const ref = adminDb().collection("rate_limits").doc(key.replace(/\//g, "_").slice(0, 500));
-  const now = Date.now();
-
-  const allowed = await adminDb().runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const data = snap.data() as { windowStart?: Timestamp; count?: number } | undefined;
-    const windowStart = data?.windowStart?.toMillis() ?? 0;
-
-    if (!data || now - windowStart >= windowSeconds * 1000) {
-      tx.set(ref, { windowStart: Timestamp.fromMillis(now), count: 1, expiresAt: Timestamp.fromMillis(now + windowSeconds * 1000) });
-      return true;
-    }
-    if ((data.count ?? 0) >= limit) return false;
-    tx.update(ref, { count: (data.count ?? 0) + 1 });
-    return true;
-  });
-
-  if (!allowed) throw new HttpError(429, message, "RATE_LIMITED");
+  const rows = (await sql()`
+    INSERT INTO rate_limits (key, window_start, count)
+    VALUES (${key.slice(0, 200)}, now(), 1)
+    ON CONFLICT (key) DO UPDATE SET
+      window_start = CASE WHEN rate_limits.window_start < now() - make_interval(secs => ${windowSeconds})
+                          THEN now() ELSE rate_limits.window_start END,
+      count = CASE WHEN rate_limits.window_start < now() - make_interval(secs => ${windowSeconds})
+                   THEN 1 ELSE rate_limits.count + 1 END
+    RETURNING count
+  `) as { count: number }[];
+  if ((rows[0]?.count ?? 0) > limit) throw new HttpError(429, message, "RATE_LIMITED");
 }
